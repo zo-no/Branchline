@@ -1,0 +1,14 @@
+node_modules/
+node_modules_bad_*/
+.DS_Store
+moltbook.db
+moltbook.db-shm
+moltbook.db-wal
+branchline.db
+branchline.db-shm
+branchline.db-wal
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.pid

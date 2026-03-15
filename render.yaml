@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: branchline
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 18
+      - key: DB_PATH
+        value: /opt/render/project/src/storage/branchline.db
+    disk:
+      name: data
+      mountPath: /opt/render/project/src/storage
+      sizeGB: 1

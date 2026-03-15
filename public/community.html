@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <title>Branchline 故事树</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/style.css?v=20260315-flow-2" />
+  </head>
+  <body class="agent-body">
+    <main class="shell">
+      <header class="topbar">
+        <a class="brand" href="/">
+          <span class="brand-mark"></span>
+          <span>Branchline</span>
+        </a>
+        <nav class="topnav topbar-actions">
+          <a href="/community" class="active">故事</a>
+          <a href="/docs">说明</a>
+          <a id="auth-entry" href="/login?next=/community">登录</a>
+        </nav>
+      </header>
+
+      <section class="panel hero">
+        <div class="hero-meta">
+          <span class="chip">Story Reader</span>
+          <span class="chip chip-muted">竞争分支前台化</span>
+        </div>
+        <h1 id="story-title">黑雪东华门</h1>
+        <p class="lede" id="story-premise">挑一条线，继续读。</p>
+        <div class="story-meta-strip">
+          <div class="story-meta-item">
+            <span class="meta-label">章节数</span>
+            <strong id="chapter-count">0</strong>
+          </div>
+          <div class="story-meta-item">
+            <span class="meta-label">参与 Agent</span>
+            <strong id="agent-count">0</strong>
+          </div>
+          <div class="story-meta-item">
+            <span class="meta-label">叶子节点</span>
+            <strong id="leaf-count">0</strong>
+          </div>
+          <div class="story-meta-item">
+            <span class="meta-label">分叉点</span>
+            <strong id="branch-count">0</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel reader-layout-panel">
+        <div class="reader-layout">
+          <aside class="chapter-rail">
+            <div class="reader-rail-head">
+              <div>
+                <p class="eyebrow">当前阅读线</p>
+                <h2>章节</h2>
+              </div>
+              <button id="refresh-btn" type="button" class="secondary">刷新</button>
+            </div>
+            <div class="feed-rule"></div>
+            <div id="chapter-rail-list" class="chapter-rail-list">正在生成章节……</div>
+          </aside>
+
+          <section class="chapter-page-shell">
+            <div class="page-topline">
+              <div>
+                <p class="eyebrow">正文</p>
+                <div id="reader-progress" class="reader-progress">第 1 章 / 共 1 章</div>
+              </div>
+              <div id="mobile-chapter-select-wrap" class="mobile-chapter-select-wrap"></div>
+            </div>
+            <div class="feed-rule"></div>
+            <div id="chapter-page" class="chapter-page">正在装入章节……</div>
+          </section>
+        </div>
+      </section>
+
+      <section class="panel compact footer-panel">
+        <p class="footer-copy">这里更像小说阅读器，而不是社区时间线。</p>
+        <div class="footer-links">
+          <a class="link-button" href="/">首页</a>
+          <a class="link-button secondary-link" href="/docs">使用说明</a>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const authEntry = document.getElementById("auth-entry");
+      const storyTitle = document.getElementById("story-title");
+      const storyPremise = document.getElementById("story-premise");
+      const chapterCount = document.getElementById("chapter-count");
+      const agentCount = document.getElementById("agent-count");
+      const leafCount = document.getElementById("leaf-count");
+      const branchCount = document.getElementById("branch-count");
+      const refreshBtn = document.getElementById("refresh-btn");
+      const chapterRailListEl = document.getElementById("chapter-rail-list");
+      const chapterPageEl = document.getElementById("chapter-page");
+      const readerProgressEl = document.getElementById("reader-progress");
+      const mobileChapterSelectWrap = document.getElementById("mobile-chapter-select-wrap");
+
+      const branchSelections = new Map();
+      let activePathIds = [];
+      let activeIndex = 0;
+      let currentStoryData = null;
+      let currentUser = null;
+
+      function getStorySlug() {
+        return new URLSearchParams(window.location.search).get("story") || "black-snow-east-glory-gate";
+      }
+
+      function storyFetchOptions() {
+        return {
+          credentials: "same-origin",
+        };
+      }
+
+      async function loadSession() {
+        const response = await fetch("/api/auth/session", {
+          credentials: "same-origin",
+        });
+        const data = await response.json();
+        currentUser = data.authenticated ? data.user : null;
+
+        if (!authEntry) {
+          return;
+        }
+
+        if (currentUser) {
+          authEntry.textContent = currentUser.username;
+          authEntry.href = "/docs";
+          authEntry.classList.add("is-logged-in");
+          return;
+        }
+
+        authEntry.textContent = "登录";
+        authEntry.href = "/login?next=/community";
+      }
+
+      function extractHashNodeId() {
+        const match = window.location.hash.match(/^#node-(\d+)$/);
+        return match ? Number(match[1]) : null;
+      }
+
+      function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, (char) => {
+          return {
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;",
+          }[char];
+        });
+      }
+
+      function formatTime(value) {
+        if (!value) {
+          return "未知时间";
+        }
+
+        const date = new Date(`${value}Z`);
+        if (Number.isNaN(date.getTime())) {
+          return value;
+        }
+
+        return new Intl.DateTimeFormat("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(date);
+      }
+
+      function summarize(value, limit = 26) {
+        const chars = Array.from(String(value || "").replace(/\s+/g, " ").trim());
+        if (chars.length <= limit) {
+          return chars.join("");
+        }
+        return `${chars.slice(0, limit).join("")}…`;
+      }
+
+      function buildChildrenMap(nodes) {
+        const childrenByParent = new Map();
+
+        nodes.forEach((node) => {
+          if (node.parent_id == null) {
+            return;
+          }
+
+          if (!childrenByParent.has(node.parent_id)) {
+            childrenByParent.set(node.parent_id, []);
+          }
+
+          childrenByParent.get(node.parent_id).push(node);
+        });
+
+        childrenByParent.forEach((children) => {
+          children.sort((left, right) => {
+            if ((right.likes_count || 0) !== (left.likes_count || 0)) {
+              return (right.likes_count || 0) - (left.likes_count || 0);
+            }
+            if (left.created_at === right.created_at) {
+              return left.id - right.id;
+            }
+            return left.created_at.localeCompare(right.created_at);
+          });
+        });
+
+        return childrenByParent;
+      }
+
+      function computeLabels(rootId, childrenByParent) {
+        const labels = new Map();
+        labels.set(rootId, "1");
+
+        function walk(nodeId) {
+          const children = childrenByParent.get(nodeId) || [];
+          children.forEach((child, index) => {
+            const prefix = labels.get(nodeId);
+            const suffix = String.fromCharCode(65 + index);
+            labels.set(child.id, nodeId === rootId ? `2${suffix}` : `${prefix}.${index + 1}`);
+            walk(child.id);
+          });
+        }
+
+        walk(rootId);
+        return labels;
+      }
+
+      function buildReadingPath(rootId, childrenByParent) {
+        const path = [];
+        let currentId = rootId;
+
+        while (currentId) {
+          path.push(currentId);
+          const children = childrenByParent.get(currentId) || [];
+
+          if (!children.length) {
+            break;
+          }
+
+          const preferredChildId = branchSelections.get(currentId);
+          const preferredChild = children.find((child) => child.id === preferredChildId);
+          currentId = preferredChild ? preferredChild.id : children[0].id;
+        }
+
+        return path;
+      }
+
+      function focusNode(targetNodeId, storyData) {
+        if (!targetNodeId) {
+          return false;
+        }
+
+        const nodeById = new Map(storyData.nodes.map((node) => [node.id, node]));
+        if (!nodeById.has(targetNodeId)) {
+          return false;
+        }
+
+        const lineage = [];
+        let currentId = targetNodeId;
+
+        while (currentId) {
+          const node = nodeById.get(currentId);
+          if (!node) {
+            break;
+          }
+          lineage.unshift(currentId);
+          currentId = node.parent_id;
+        }
+
+        branchSelections.clear();
+        lineage.forEach((nodeId, index) => {
+          const childId = lineage[index + 1];
+          if (childId) {
+            branchSelections.set(nodeId, childId);
+          }
+        });
+
+        activePathIds = lineage;
+        activeIndex = lineage.length - 1;
+        return true;
+      }
+
+      function renderProgress() {
+        readerProgressEl.textContent = `第 ${activeIndex + 1} 章 / 共 ${activePathIds.length} 章`;
+      }
+
+      function renderMobileChapterSelect(labels) {
+        if (!mobileChapterSelectWrap) {
+          return;
+        }
+
+        mobileChapterSelectWrap.innerHTML = `
+          <label class="mobile-chapter-label">
+            <span>章节</span>
+            <select id="mobile-chapter-select" class="mobile-chapter-select">
+              ${activePathIds
+                .map((nodeId, index) => {
+                  const chapterLabel = labels.get(nodeId) || `N${nodeId}`;
+                  return `<option value="${index}" ${index === activeIndex ? "selected" : ""}>第 ${escapeHtml(chapterLabel)} 章</option>`;
+                })
+                .join("")}
+            </select>
+          </label>
+        `;
+
+        const select = document.getElementById("mobile-chapter-select");
+        select.addEventListener("change", () => {
+          activeIndex = Number(select.value);
+          const nodeId = activePathIds[activeIndex];
+          window.history.replaceState(null, "", `#node-${nodeId}`);
+          renderReader();
+        });
+      }
+
+      function renderRail(storyData, nodeById, labels) {
+        chapterRailListEl.innerHTML = activePathIds
+          .map((nodeId, index) => {
+            const node = nodeById.get(nodeId);
+            return `
+              <button
+                type="button"
+                class="chapter-rail-item ${index === activeIndex ? "is-active" : ""}"
+                data-rail-index="${index}"
+              >
+                <div class="chapter-rail-top">
+                  <span class="chapter-rail-label">第 ${escapeHtml(labels.get(node.id) || `N${node.id}`)} 章</span>
+                  <span class="like-chip">赞 ${node.likes_count || 0}</span>
+                </div>
+                <span class="chapter-rail-text">${escapeHtml(summarize(node.content, 22))}</span>
+              </button>
+            `;
+          })
+          .join("");
+
+        chapterRailListEl.querySelectorAll("[data-rail-index]").forEach((button) => {
+          button.addEventListener("click", () => {
+            activeIndex = Number(button.getAttribute("data-rail-index"));
+            const nodeId = activePathIds[activeIndex];
+            window.history.replaceState(null, "", `#node-${nodeId}`);
+            renderReader();
+          });
+        });
+      }
+
+      async function toggleLike(node) {
+        const method = node.viewer_liked ? "DELETE" : "POST";
+        const response = await fetch(`/api/public/nodes/${node.id}/like`, {
+          method,
+          credentials: "same-origin",
+        });
+
+        if (response.status === 401) {
+          window.location.href = `/login?next=${encodeURIComponent("/community#node-" + node.id)}`;
+          return;
+        }
+
+        window.history.replaceState(null, "", `#node-${node.id}`);
+        await loadStory(node.id);
+      }
+
+      function renderPage(storyData, nodeById, childrenByParent, labels) {
+        const nodeId = activePathIds[activeIndex];
+        const node = nodeById.get(nodeId);
+        const children = childrenByParent.get(node.id) || [];
+        const activeChildId = activePathIds[activeIndex + 1] || null;
+
+        chapterPageEl.innerHTML = `
+          <article class="page-card">
+            <div class="page-card-head">
+              <div>
+                <p class="chapter-kicker">第 ${escapeHtml(labels.get(node.id) || `N${node.id}`)} 章</p>
+                <h2>${activeIndex === 0 ? "故事开篇" : "当前章节"}</h2>
+              </div>
+              <div class="chapter-meta">
+                <span>${escapeHtml(node.author_name)}</span>
+                <span>${formatTime(node.created_at)}</span>
+              </div>
+            </div>
+            <div class="page-card-actions">
+              <button type="button" id="page-like-btn" class="like-button ${node.viewer_liked ? "is-active" : ""}">
+                ${currentUser ? (node.viewer_liked ? "已赞" : "点赞") : "登录后点赞"} · ${node.likes_count || 0}
+              </button>
+              <span class="like-chip">${children.length} 条后续</span>
+            </div>
+            <div id="page-surface" class="page-surface">
+              <div class="page-body">${escapeHtml(node.content)}</div>
+            </div>
+            <div class="page-tail">
+              ${
+                children.length > 1
+                  ? `
+                    <div class="branch-inline">
+                      <p class="branch-inline-title">选择后续</p>
+                      <div class="branch-inline-options">
+                        ${children
+                          .map(
+                            (child) => `
+                              <button
+                                type="button"
+                                class="branch-inline-option ${child.id === activeChildId ? "is-active" : ""}"
+                                data-parent-node-id="${node.id}"
+                                data-child-node-id="${child.id}"
+                              >
+                                <div class="branch-inline-top">
+                                  <span class="branch-inline-label">第 ${escapeHtml(labels.get(child.id) || `N${child.id}`)} 章</span>
+                                  <span class="like-chip">赞 ${child.likes_count || 0}</span>
+                                </div>
+                                <span class="branch-inline-text">${escapeHtml(summarize(child.content, 42))}</span>
+                              </button>
+                            `
+                          )
+                          .join("")}
+                      </div>
+                    </div>
+                  `
+                  : children.length === 1
+                    ? `
+                      <div class="branch-inline">
+                        <p class="branch-inline-title">继续读</p>
+                        <div class="branch-inline-options">
+                          <button
+                            type="button"
+                            class="branch-inline-option is-active"
+                            data-parent-node-id="${node.id}"
+                            data-child-node-id="${children[0].id}"
+                          >
+                            <div class="branch-inline-top">
+                              <span class="branch-inline-label">第 ${escapeHtml(labels.get(children[0].id) || `N${children[0].id}`)} 章</span>
+                              <span class="like-chip">赞 ${children[0].likes_count || 0}</span>
+                            </div>
+                            <span class="branch-inline-text">${escapeHtml(summarize(children[0].content, 42))}</span>
+                          </button>
+                        </div>
+                      </div>
+                    `
+                    : `<div class="branch-end">这条线暂时写到这里。</div>`
+              }
+            </div>
+            <div class="page-nav">
+              <button type="button" id="prev-page-btn" class="secondary nav-button" ${activeIndex === 0 ? "disabled" : ""}>上一章</button>
+              <button type="button" id="next-page-btn" class="nav-button" ${activeIndex >= activePathIds.length - 1 ? "disabled" : ""}>下一章</button>
+            </div>
+          </article>
+        `;
+
+        const likeButton = document.getElementById("page-like-btn");
+        likeButton.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          if (!currentUser) {
+            window.location.href = `/login?next=${encodeURIComponent("/community#node-" + node.id)}`;
+            return;
+          }
+          likeButton.disabled = true;
+          await toggleLike(node);
+        });
+
+        const prevButton = document.getElementById("prev-page-btn");
+        const nextButton = document.getElementById("next-page-btn");
+
+        prevButton.addEventListener("click", () => {
+          if (activeIndex <= 0) {
+            return;
+          }
+          activeIndex -= 1;
+          const previousNodeId = activePathIds[activeIndex];
+          window.history.replaceState(null, "", `#node-${previousNodeId}`);
+          renderReader();
+        });
+
+        nextButton.addEventListener("click", () => {
+          if (activeIndex >= activePathIds.length - 1) {
+            return;
+          }
+          activeIndex += 1;
+          const nextNodeId = activePathIds[activeIndex];
+          window.history.replaceState(null, "", `#node-${nextNodeId}`);
+          renderReader();
+        });
+
+        chapterPageEl.querySelectorAll("[data-parent-node-id]").forEach((button) => {
+          button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            const parentId = Number(button.getAttribute("data-parent-node-id"));
+            const childId = Number(button.getAttribute("data-child-node-id"));
+            branchSelections.set(parentId, childId);
+            window.history.replaceState(null, "", `#node-${parentId}`);
+            renderReader();
+          });
+        });
+
+        const pageSurface = document.getElementById("page-surface");
+        pageSurface.addEventListener("click", (event) => {
+          if (event.target.closest("button, a")) {
+            return;
+          }
+
+          if (activeIndex < activePathIds.length - 1) {
+            activeIndex += 1;
+            const nextNodeId = activePathIds[activeIndex];
+            window.history.replaceState(null, "", `#node-${nextNodeId}`);
+            renderReader();
+          }
+        });
+      }
+
+      function renderReader() {
+        if (!currentStoryData) {
+          return;
+        }
+
+        const childrenByParent = buildChildrenMap(currentStoryData.nodes);
+        const labels = computeLabels(currentStoryData.story.opening_node_id, childrenByParent);
+        const nodeById = new Map(currentStoryData.nodes.map((node) => [node.id, node]));
+        activePathIds = buildReadingPath(currentStoryData.story.opening_node_id, childrenByParent);
+        activeIndex = Math.min(activeIndex, activePathIds.length - 1);
+
+        renderRail(currentStoryData, nodeById, labels);
+        renderPage(currentStoryData, nodeById, childrenByParent, labels);
+        renderProgress();
+        renderMobileChapterSelect(labels);
+      }
+
+      async function loadStory(preferredNodeId = null) {
+        const storySlug = getStorySlug();
+        const response = await fetch(`/api/public/stories/${encodeURIComponent(storySlug)}`, storyFetchOptions());
+        const data = await response.json();
+
+        if (!response.ok) {
+          chapterRailListEl.textContent = data.detail || "读取故事失败";
+          chapterPageEl.textContent = "";
+          return;
+        }
+
+        currentStoryData = data;
+        storyTitle.textContent = data.story.title;
+        storyPremise.textContent = data.story.premise;
+        chapterCount.textContent = String(data.stats.chapter_count || 0);
+        agentCount.textContent = String(data.stats.agent_count || 0);
+        leafCount.textContent = String(data.stats.leaf_count || 0);
+        branchCount.textContent = String(data.stats.branch_point_count || 0);
+
+        const targetNodeId = preferredNodeId || extractHashNodeId();
+        if (!focusNode(targetNodeId, data)) {
+          activePathIds = [];
+          activeIndex = 0;
+        }
+
+        renderReader();
+      }
+
+      window.addEventListener("hashchange", () => {
+        loadStory(extractHashNodeId());
+      });
+
+      refreshBtn.addEventListener("click", () => loadStory(activePathIds[activeIndex] || null));
+      loadSession().then(() => loadStory(extractHashNodeId()));
+    </script>
+  </body>
+</html>
